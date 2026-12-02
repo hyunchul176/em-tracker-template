@@ -26,7 +26,9 @@ Ask for these up front, in one message, so they can get them ready:
 - **A GitHub account,** signed in to `gh` on this computer. If `gh auth status` fails, ask them to run `gh auth login` in their own terminal.
 - **Their EM username and password** for each journal. These are Editorial Manager accounts, not ORCID or Elsevier accounts. If they always sign in with "Continue with Elsevier" or ORCID, they need to get a username and set a password once. They do this with **Send Login Details** on that journal's EM login page, under "Alternatively, use your username and password". Many people use the same username and password for every journal.
 - **Where alerts go:**
-  - **TUPA lab members:** alerts come as TUPA Bot direct messages, through the lab's relay. They need the TUPA Bot message "[EM 감시] 알림 키" ("[EM Watch] Your notification key"), which holds the relay address (`SLACK_RELAY_URL`) and their personal key (`SLACK_RELAY_KEY`). The lab admin sends it to them on request. Usually they paste that whole message to you together with the link to this repository. If they have not got it yet, ask them to request it from the lab admin, and carry on with the other steps meanwhile. They need nothing else: no Slack app, no webhook, no Cloudflare account.
+  - **TUPA lab members:** alerts come as TUPA Bot direct messages, through the lab's relay. They need the TUPA Bot message "[EM 감시] 알림 키" ("[EM Watch] Your notification key"), which holds the relay address (`SLACK_RELAY_URL`) and their personal key (`SLACK_RELAY_KEY`).
+    - **To get it:** they open the page "EM 투고 알림" (EM submission alerts) in the lab hub, choose their name and press "내 키 받기" (Send my key). TUPA Bot then sends the message to them. The lab admin can also send it.
+    - **Then:** they paste that whole message to you. Carry on with the other steps while they get it. They need nothing else: no Slack app, no webhook, no Cloudflare account.
   - **Everyone else:** they need a Slack Incoming Webhook. Walk them through step 2 of [README.en.md](README.en.md). It takes about 5 minutes.
 
 ## Steps
@@ -152,7 +154,7 @@ Read the run log first (`gh run view <id> -R OWNER/REPO --log`).
 |---|---|
 | `does not match any records` / "rejected the login" | The username or password is wrong for that journal, and the workflow has turned itself off. The person gets a working username and password (Send Login Details on that journal's EM page) and runs `gh secret set` again, or adds `EM_ACCOUNTS` for that journal. Then `gh workflow enable em-tracker.yml -R OWNER/REPO` and run `dry-run`. |
 | `EM_SITE is not an Editorial Manager journal address` | Fix the code with step 3's check. |
-| "SLACK_RELAY_KEY is not valid" or "revoked" | The key was mistyped or has been replaced. The person asks the lab admin to send the key again, and you set `SLACK_RELAY_KEY` from the new message. |
+| "SLACK_RELAY_KEY is not valid" or "revoked" | The key was mistyped or has been replaced. The person presses "내 키 받기" (Send my key) on the hub page again, or asks the lab admin. Then you set `SLACK_RELAY_KEY` from the new message. |
 | "Slack webhook failed" | The webhook address is wrong or was deleted. Make a new one (README step 2). |
 | A timeout, or the author menu does not appear | Run mode `debug`. The step-by-step screenshots appear under the run's Artifacts (`gh run download <id> -R OWNER/REPO -n debug`). They show a logged-in EM page, so look at them locally and do not share them. |
 | `Skipped: the Secrets ... are not set yet` | Step 4 is not done yet. |

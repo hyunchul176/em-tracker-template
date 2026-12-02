@@ -19,7 +19,7 @@ The agent follows [AGENTS.md](AGENTS.md): it creates your repository, checks you
 
 - **gh sign-in:** sign in to GitHub with `gh auth login`.
 - **Passwords:** enter your EM password yourself, with the command the agent gives you. Do not paste it into the chat.
-- **Where alerts go:** lab members paste the TUPA Bot message "[EM Watch] Your notification key" from their admin along with the line above; everyone else makes one Slack webhook.
+- **Where alerts go:** lab members press "Send my key" on the lab hub page "EM submission alerts" and paste the TUPA Bot message "[EM Watch] Your notification key" to the agent; everyone else makes one Slack webhook.
 
 The rest of this page is for setting it up by hand.
 
