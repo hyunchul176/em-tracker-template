@@ -12,7 +12,10 @@ GitHub Actions does the checking every 2 hours, so their computer does not need 
 
 ## Rules
 
-1. **You never see passwords or keys.** The EM password, `EM_ACCOUNTS`, `SLACK_RELAY_KEY`, `SLACK_RELAY_URL` and `SLACK_WEBHOOK_URL` are entered by the person. They either run the `gh secret set` command you give them in their own terminal (it asks for the value with hidden input), or they use the repository's Settings page on GitHub. Never ask them to paste these into the chat. Never put them in files, commits or command arguments. If they paste one anyway, do not repeat it, and tell them to change that password or get a new key.
+1. **Passwords stay out of the chat.**
+   - **EM passwords and `EM_ACCOUNTS`:** the person enters these. They run the `gh secret set` command you give them in their own terminal (it asks for the value with hidden input), or they use the repository's Settings page on GitHub. Do not ask for them in the chat.
+   - **If they paste a password anyway:** set it for them through standard input (`printf '%s' '…' | gh secret set NAME -R OWNER/REPO`), do not repeat it, and never write it into files, commits or command arguments.
+   - **The lab relay key:** `SLACK_RELAY_URL` and `SLACK_RELAY_KEY` from a TUPA Bot message are fine to handle. The key can only send alerts to that person, so you set those two yourself (step 4).
 2. **The repository must be private.** It stores manuscript titles and statuses.
 3. **Never retry a login that EM rejected.** Too many failed logins can lock the person's EM account. The workflow turns itself off after a rejected login. Turn it back on only after the person has fixed the account.
 
@@ -23,7 +26,7 @@ Ask for these up front, in one message, so they can get them ready:
 - **A GitHub account,** signed in to `gh` on this computer. If `gh auth status` fails, ask them to run `gh auth login` in their own terminal.
 - **Their EM username and password** for each journal. These are Editorial Manager accounts, not ORCID or Elsevier accounts. If they always sign in with "Continue with Elsevier" or ORCID, they need to get a username and set a password once. They do this with **Send Login Details** on that journal's EM login page, under "Alternatively, use your username and password". Many people use the same username and password for every journal.
 - **Where alerts go:**
-  - **TUPA lab members:** they open the lab hub page "EM 투고 알림" (EM submission alerts), pick their name and press "내 키 받기" (Send my key). TUPA Bot then sends them a direct message with the relay address and their personal key. They need nothing else: no Slack app, no webhook, no Cloudflare account.
+  - **TUPA lab members:** alerts come as TUPA Bot direct messages, through the lab's relay. They need the TUPA Bot message "[EM 감시] 알림 키" ("[EM Watch] Your notification key"), which holds the relay address (`SLACK_RELAY_URL`) and their personal key (`SLACK_RELAY_KEY`). The lab admin sends it to them on request. Usually they paste that whole message to you together with the link to this repository. If they have not got it yet, ask them to request it from the lab admin, and carry on with the other steps meanwhile. They need nothing else: no Slack app, no webhook, no Cloudflare account.
   - **Everyone else:** they need a Slack Incoming Webhook. Walk them through step 2 of [README.en.md](README.en.md). It takes about 5 minutes.
 
 ## Steps
@@ -70,16 +73,16 @@ gh secret set EM_USERNAME -R OWNER/REPO
 gh secret set EM_PASSWORD -R OWNER/REPO
 ```
 
-Then add the commands for where alerts go:
+Then set where alerts go:
 
-- **TUPA lab relay:** the two values from TUPA Bot's message.
+- **TUPA lab relay:** take the two values from the TUPA Bot key message. The address ends in `/em/notify`, and the key starts with `em1.`. Set both yourself, through standard input:
 
   ```bash
-  gh secret set SLACK_RELAY_URL -R OWNER/REPO
-  gh secret set SLACK_RELAY_KEY -R OWNER/REPO
+  printf '%s' '<relay address>' | gh secret set SLACK_RELAY_URL -R OWNER/REPO
+  printf '%s' '<em1.… key>' | gh secret set SLACK_RELAY_KEY -R OWNER/REPO
   ```
 
-- **Their own webhook:**
+- **Their own webhook:** the person enters it:
 
   ```bash
   gh secret set SLACK_WEBHOOK_URL -R OWNER/REPO
@@ -149,7 +152,7 @@ Read the run log first (`gh run view <id> -R OWNER/REPO --log`).
 |---|---|
 | `does not match any records` / "rejected the login" | The username or password is wrong for that journal, and the workflow has turned itself off. The person gets a working username and password (Send Login Details on that journal's EM page) and runs `gh secret set` again, or adds `EM_ACCOUNTS` for that journal. Then `gh workflow enable em-tracker.yml -R OWNER/REPO` and run `dry-run`. |
 | `EM_SITE is not an Editorial Manager journal address` | Fix the code with step 3's check. |
-| "SLACK_RELAY_KEY is not valid" or "revoked" | The person gets their key again on the hub page and re-enters `SLACK_RELAY_KEY`. |
+| "SLACK_RELAY_KEY is not valid" or "revoked" | The key was mistyped or has been replaced. The person asks the lab admin to send the key again, and you set `SLACK_RELAY_KEY` from the new message. |
 | "Slack webhook failed" | The webhook address is wrong or was deleted. Make a new one (README step 2). |
 | A timeout, or the author menu does not appear | Run mode `debug`. The step-by-step screenshots appear under the run's Artifacts (`gh run download <id> -R OWNER/REPO -n debug`). They show a logged-in EM page, so look at them locally and do not share them. |
 | `Skipped: the Secrets ... are not set yet` | Step 4 is not done yet. |
