@@ -5,19 +5,35 @@ English: [README.en.md](README.en.md)
 Editorial Manager(EM)에 투고한 원고의 상태가 바뀌면 Slack으로 알려 줍니다. 예를 들어 Under Review가 Decision in Process로 바뀌는 경우입니다. 알림은 한국어나 영어로 받을 수 있습니다.
 
 - **확인 방식:** GitHub가 2시간마다 대신 확인합니다. 내 컴퓨터를 켜 둘 필요가 없습니다.
+- **여러 저널:** 저장소 하나로 여러 저널의 원고를 함께 추적합니다.
+- **아침 현황표:** 매일 오전 9시 5분(한국 시간)에 모든 원고의 상태를 Slack 표 하나로 보내 줍니다.
 - **비밀번호 보관:** 아이디와 비밀번호는 내 저장소의 Secrets에만 들어갑니다. 다른 사람은 볼 수 없습니다.
+
+## AI 에이전트에게 맡기기 (권장)
+
+Claude Code나 Codex처럼 명령을 실행할 수 있는 AI 에이전트에게 아래처럼 말하면 됩니다.
+
+> https://github.com/hyunchul176/em-tracker-template 로 내 EM 투고 알림을 설정해 줘.
+
+에이전트는 [AGENTS.md](AGENTS.md)의 순서를 따라 저장소 만들기, 저널 확인, 설정, 시험까지 진행합니다. 직접 하실 일은 세 가지입니다.
+
+- **gh 로그인:** GitHub 계정으로 `gh auth login`을 해 둡니다.
+- **비밀번호 입력:** EM 비밀번호와 알림 키는 에이전트가 알려 주는 명령으로 직접 넣습니다. 채팅에 붙여 넣지 않습니다.
+- **알림 받을 곳:** 연구실 사람은 연구실 안내 페이지에서 "내 키 받기"를 누르고, 그 밖의 사람은 Slack 웹훅을 하나 만듭니다.
+
+아래는 직접 설정하는 방법입니다.
 
 ## 준비물
 
 - GitHub 계정
-- 투고한 저널의 EM 저자 계정. EM 계정은 보통 저널마다 따로 있습니다. ORCID로만 로그인해 왔다면, 그 저널 EM 로그인 화면의 **Send Login Details**로 사용자명을 받고 비밀번호를 새로 정하세요.
+- 투고한 저널의 EM 저자 계정. EM 계정은 보통 저널마다 따로 있습니다. ORCID나 "Continue with Elsevier"로만 로그인해 왔다면, 그 저널 EM 로그인 화면에서 "Alternatively, use your username and password"를 펼치고 **Send Login Details**로 사용자명을 받은 뒤 비밀번호를 새로 정하세요.
 - 알림을 받을 Slack 워크스페이스
 
 ## 설정 (10분쯤)
 
 ### 1. 저장소 만들기
 
-이 페이지 위쪽의 **Use this template → Create a new repository**를 누릅니다. 공개 범위는 반드시 **Private**으로 고릅니다. 확인 결과(state.json)에 원고 제목과 상태가 저장되기 때문입니다.
+이 페이지 위쪽의 **Use this template → Create a new repository**를 누릅니다. 공개 범위는 반드시 **Private**으로 고릅니다. 확인 결과(state 파일)에 원고 제목과 상태가 저장되기 때문입니다.
 
 ### 2. Slack 웹훅 만들기
 
@@ -37,17 +53,25 @@ Editorial Manager(EM)에 투고한 원고의 상태가 바뀌면 Slack으로 알
 
 | 이름 | 값 |
 |---|---|
-| `EM_SITE` | 저널 EM 주소. 로그인 화면 주소의 앞부분입니다(예: `https://www.editorialmanager.com/abcd/`). |
-| `EM_USERNAME` | EM 사용자명 |
-| `EM_PASSWORD` | EM 비밀번호 |
+| `EM_SITE` | 저널 EM 주소(로그인 화면 주소의 앞부분, 예: `https://www.editorialmanager.com/abcd/`)나 그 안의 저널 코드(`abcd`). 여러 저널이면 쉼표로 이어 씁니다(예: `safety,simpat`). |
+| `EM_USERNAME` | EM 사용자명 (모든 저널 공통) |
+| `EM_PASSWORD` | EM 비밀번호 (모든 저널 공통) |
 | `SLACK_WEBHOOK_URL` | 2단계에서 복사한 주소 |
 
-같은 화면의 **Variables** 탭에는 원하면 다음 세 가지를 넣을 수 있습니다.
+저널마다 사용자명이나 비밀번호가 다르면, 다른 저널만 `EM_ACCOUNTS` Secret에 JSON으로 넣습니다. 나머지 저널은 `EM_USERNAME`/`EM_PASSWORD`를 씁니다.
+
+```json
+{"abcd": {"username": "내 사용자명", "password": "내 비밀번호"}}
+```
+
+같은 화면의 **Variables** 탭에는 원하면 다음을 넣을 수 있습니다.
 
 | 이름 | 값 |
 |---|---|
 | `NOTIFY_LANG` | 알림과 실행 기록의 언어. 영어로 받으려면 `en`(기본은 한국어) |
-| `JOURNAL_NAME` | 알림에 표시할 저널 이름 |
+| `EM_IGNORE` | 추적하지 않을 원고 번호. 이미 거절된 원고처럼 더 볼 필요가 없는 것을 쉼표로 이어 씁니다. |
+| `DAILY_SUMMARY` | 아침 현황표를 받지 않으려면 `off` |
+| `JOURNAL_NAME` | 알림에 표시할 저널 이름. 저널이 하나일 때만 씁니다. 없으면 EM 화면의 저널 이름을 씁니다. |
 | `SLACK_MENTION` | 알림마다 붙일 멘션(예: `<!channel>`). 채널 알림 설정과 관계없이 알림이 울립니다. |
 
 ### 4. 시험하기
@@ -56,13 +80,15 @@ Editorial Manager(EM)에 투고한 원고의 상태가 바뀌면 Slack으로 알
 
 1. `test-slack`: Slack에 시험 메시지가 오는지 봅니다.
 2. `dry-run`: EM에 로그인해 원고 상태를 읽어 오는지 실행 기록에서 봅니다. 알림을 보내지 않고, 결과도 저장하지 않습니다.
-3. `check`: 첫 확인 결과가 Slack으로 옵니다.
+3. `check`: 저널마다 첫 확인 결과가 Slack으로 옵니다.
+4. `summary`(선택): 아침 현황표를 지금 받아 봅니다.
 
-이후에는 2시간마다 저절로 확인합니다.
+이후에는 2시간마다 저절로 확인하고, 매일 오전 9시 5분에 현황표를 보냅니다.
 
 ## 알림 종류
 
-- **추적 시작:** 첫 확인 결과. 원고마다 Current Status와 Status Date를 보여 줍니다.
+- **추적 시작:** 저널마다 첫 확인 결과. 원고마다 Current Status와 Status Date를 보여 줍니다.
+- **아침 현황표:** 매일 오전 9시 5분, 모든 저널의 원고를 원고번호·상태·Status Date·경과일 표 하나로 보여 줍니다. 표 아래에 저널 이름과 제목이 붙습니다.
 - **상태 변경:** Current Status나 Status Date가 바뀐 원고만, 바뀌기 전과 뒤의 값을 보여 줍니다. 폴더만 옮겨 간 것은 알리지 않습니다.
 - **새 원고:** 목록에 새로 보이는 원고(예: 수정본 R1)
 - **목록에서 사라짐:** 공저자 계정에서는, 교신저자가 조치해야 하는 결정(수정 요청 등)이 나면 원고가 목록에서 숨겨질 수 있습니다.
@@ -72,10 +98,11 @@ Editorial Manager(EM)에 투고한 원고의 상태가 바뀌면 Slack으로 알
 ## 알아 둘 것
 
 - **비밀번호:** Secrets에 넣은 값은 저장한 뒤 나도 다시 볼 수 없고(고치기만 됨), 실행 기록에도 `***`로 가려집니다. 그래도 EM 비밀번호는 다른 곳에서 쓰지 않는 것으로 정하세요.
-- **확인 간격:** 2시간입니다. GitHub가 붐비면 수십 분 늦게 돌 수 있습니다. 간격을 바꾸려면 `.github/workflows/em-tracker.yml`의 `cron` 줄을 고칩니다(예: 4시간마다 `17 */4 * * *`).
-- **비용:** GitHub 무료 계정은 비공개 저장소의 실행 비용을 매달 12달러어치까지 무료로 줍니다. 리눅스 기본 실행기로 약 2,000분입니다. 이 알림은 한 번에 1–2분이라 한 달에 대략 360–720분을 씁니다.
-- **다른 저널:** 이 코드는 Elsevier의 한 저널 EM에서 쓰던 것을 바탕으로 했습니다. 저널마다 EM 화면이 조금씩 다를 수 있어 `dry-run`이 실패할 수 있습니다. 그럴 때는 mode를 `debug`로 실행하면 단계별 화면이 실행 결과의 Artifacts에 3일 동안 올라갑니다. 로그인한 뒤의 화면이 들어 있으니 남에게 보내지 마세요.
-- **여러 원고:** EM 계정에 원고가 여러 개면 모두 추적합니다.
+- **확인 간격:** 2시간입니다. GitHub가 붐비면 수십 분 늦게 돌 수 있습니다. 간격을 바꾸려면 `.github/workflows/em-tracker.yml`의 `cron` 줄을 고칩니다(예: 4시간마다 `17 */4 * * *`). 현황표 시각은 `5 0 * * *` 줄입니다(UTC 기준이라 한국 시간으로는 9시간을 더합니다).
+- **비용:** GitHub 무료 계정은 비공개 저장소의 실행 비용을 매달 12달러어치까지 무료로 줍니다. 리눅스 기본 실행기로 약 2,000분입니다. 이 알림은 한 번에 1–3분(저널 수에 따라)이라 한 달에 대략 360–1,100분을 씁니다.
+- **다른 저널:** 이 코드는 Elsevier 저널 여러 곳의 EM에서 시험했습니다. 저널마다 EM 화면이 조금씩 다를 수 있어 `dry-run`이 실패할 수 있습니다. 그럴 때는 mode를 `debug`로 실행하면 단계별 화면이 실행 결과의 Artifacts에 3일 동안 올라갑니다. 로그인한 뒤의 화면이 들어 있으니 남에게 보내지 마세요.
+- **여러 원고:** EM 계정에 원고가 여러 개면 모두 추적합니다. 확인 결과는 저널마다 `state.<저널 코드>.json`에 저장됩니다.
+- **로그인 거부:** 한 저널이라도 로그인이 거부되면 계정 잠금을 막으려고 워크플로 전체가 꺼집니다. 알림에 어느 저널인지 나옵니다.
 
 ## 연구실 중계로 받기 (개인 키)
 
@@ -130,4 +157,9 @@ chmod 600 config.env
 python tracker.py --dry-run
 ```
 
-잘 되면 cron으로 2시간마다 `python tracker.py`를 실행합니다. Windows에서는 GitHub 방식을 쓰세요.
+잘 되면 cron으로 확인과 아침 현황표를 돌립니다. Windows에서는 GitHub 방식을 쓰세요.
+
+```
+17 */2 * * *  cd /path/to/em-tracker && python tracker.py >> tracker.log 2>&1
+5 9 * * *     cd /path/to/em-tracker && python tracker.py --summary >> tracker.log 2>&1
+```

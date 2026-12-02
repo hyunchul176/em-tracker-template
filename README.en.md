@@ -5,19 +5,35 @@
 Get a Slack message when the status of a manuscript you submitted through Editorial Manager (EM) changes, for example from Under Review to Decision in Process. Alerts can be in English or Korean.
 
 - **How it checks:** GitHub checks for you every 2 hours. Your computer does not need to be on.
+- **Several journals:** one repository tracks your manuscripts in several journals.
+- **Morning table:** every day at 09:05 Korean time, you get one Slack table with the status of all your manuscripts.
 - **Where your password lives:** your EM username and password go only into your own repository's Secrets. Nobody else can see them.
+
+## Let an AI agent do it (recommended)
+
+Tell an AI agent that can run commands, such as Claude Code or Codex:
+
+> Set up my EM submission alerts with https://github.com/hyunchul176/em-tracker-template
+
+The agent follows [AGENTS.md](AGENTS.md): it creates your repository, checks your journals, sets everything up and runs the tests. You do three things yourself:
+
+- **gh sign-in:** sign in to GitHub with `gh auth login`.
+- **Passwords:** enter your EM password and alert key yourself, with the commands the agent gives you. Do not paste them into the chat.
+- **Where alerts go:** lab members press "Send my key" on the lab's guide page; everyone else makes one Slack webhook.
+
+The rest of this page is for setting it up by hand.
 
 ## What you need
 
 - A GitHub account
-- An EM author account for the journal you submitted to. EM accounts are usually separate for each journal. If you have only ever signed in with ORCID, use **Send Login Details** on that journal's EM login page to get your username, then set a new password.
+- An EM author account for the journal you submitted to. EM accounts are usually separate for each journal. If you have only ever signed in with ORCID or "Continue with Elsevier", open "Alternatively, use your username and password" on that journal's EM login page, use **Send Login Details** to get your username, then set a new password.
 - A Slack workspace to receive the alerts
 
 ## Setup (about 10 minutes)
 
 ### 1. Create your repository
 
-Click **Use this template → Create a new repository** at the top of this page. Choose **Private**: the check results (state.json) contain your manuscript titles and statuses.
+Click **Use this template → Create a new repository** at the top of this page. Choose **Private**: the check results (state files) contain your manuscript titles and statuses.
 
 ### 2. Create a Slack webhook
 
@@ -37,16 +53,24 @@ In your new repository, go to **Settings → Secrets and variables → Actions �
 
 | Name | Value |
 |---|---|
-| `EM_SITE` | The journal's EM address: the first part of the login page URL (for example, `https://www.editorialmanager.com/abcd/`) |
-| `EM_USERNAME` | Your EM username |
-| `EM_PASSWORD` | Your EM password |
+| `EM_SITE` | The journal's EM address, the first part of the login page URL (for example, `https://www.editorialmanager.com/abcd/`), or just its journal code (`abcd`). For several journals, separate them with commas (for example, `safety,simpat`). |
+| `EM_USERNAME` | Your EM username (used for every journal) |
+| `EM_PASSWORD` | Your EM password (used for every journal) |
 | `SLACK_WEBHOOK_URL` | The URL from step 2 |
+
+If some journal uses a different username or password, add a Secret `EM_ACCOUNTS` with JSON for just those journals. The others use `EM_USERNAME`/`EM_PASSWORD`.
+
+```json
+{"abcd": {"username": "your username", "password": "your password"}}
+```
 
 On the **Variables** tab of the same page, add `NOTIFY_LANG` with the value `en`. Alerts and run logs are in Korean without it. You can also add:
 
 | Name | Value |
 |---|---|
-| `JOURNAL_NAME` | The journal name shown in alerts |
+| `EM_IGNORE` | Manuscript numbers to stop tracking, separated by commas, for example ones already rejected |
+| `DAILY_SUMMARY` | `off` if you do not want the morning table |
+| `JOURNAL_NAME` | The journal name shown in alerts. Only for a single journal; without it, the name from the EM page is used. |
 | `SLACK_MENTION` | A mention added to every alert (for example, `<!channel>`), so that you are notified whatever the channel settings |
 
 ### 4. Test
@@ -55,13 +79,15 @@ In the **Actions** tab, open **EM 투고 상태 확인 (EM status check) → Run
 
 1. `test-slack`: check that a test message arrives in Slack.
 2. `dry-run`: check in the run log that it signs in to EM and reads your manuscripts. Nothing is sent or saved.
-3. `check`: the first result arrives in Slack.
+3. `check`: the first result for each journal arrives in Slack.
+4. `summary` (optional): sends the morning table now.
 
-After that, it checks automatically every 2 hours.
+After that, it checks automatically every 2 hours and sends the table every morning at 09:05 KST.
 
 ## Alerts you get
 
-- **Tracking started:** the first check, with each manuscript's Current Status and Status Date.
+- **Tracking started:** the first check of each journal, with each manuscript's Current Status and Status Date.
+- **Morning table:** every day at 09:05 KST, one table of all your manuscripts in every journal (manuscript, status, status date, days since), with the journal and title of each below it.
 - **Status changed:** only manuscripts whose Current Status or Status Date changed, with the old and new values. A move between folders on its own is not reported.
 - **New manuscript:** a manuscript that newly appears in your list (for example, a revised version, R1).
 - **No longer listed:** on a co-author account, a manuscript can be hidden when a decision needs the corresponding author's action (such as a revision request).
@@ -71,10 +97,11 @@ After that, it checks automatically every 2 hours.
 ## Good to know
 
 - **Password:** once saved, a Secret cannot be viewed again, even by you (it can only be replaced), and it shows as `***` in run logs. Even so, use an EM password that you do not use anywhere else.
-- **Interval:** every 2 hours. When GitHub is busy, a run can start tens of minutes late. To change the interval, edit the `cron` line in `.github/workflows/em-tracker.yml` (for example, every 4 hours: `17 */4 * * *`).
-- **Cost:** free GitHub accounts get USD 12 of Actions usage a month for private repositories, about 2,000 minutes on the standard Linux runner. One check takes 1–2 minutes, so this uses roughly 360–720 minutes a month.
-- **Other journals:** this code was first written for one Elsevier journal's EM. EM pages differ a little between journals, so `dry-run` may fail. If it does, run the mode `debug`: screenshots of each step are uploaded to the run's Artifacts for 3 days. They show pages after you sign in, so do not share them.
-- **Several manuscripts:** every manuscript in your EM account is tracked.
+- **Interval:** every 2 hours. When GitHub is busy, a run can start tens of minutes late. To change the interval, edit the `cron` line in `.github/workflows/em-tracker.yml` (for example, every 4 hours: `17 */4 * * *`). The morning table is the `5 0 * * *` line, in UTC (add 9 hours for Korean time).
+- **Cost:** free GitHub accounts get USD 12 of Actions usage a month for private repositories, about 2,000 minutes on the standard Linux runner. One check takes 1–3 minutes depending on the number of journals, so this uses roughly 360–1,100 minutes a month.
+- **Other journals:** this code has been tested on several Elsevier journals' EM. EM pages differ a little between journals, so `dry-run` may fail. If it does, run the mode `debug`: screenshots of each step are uploaded to the run's Artifacts for 3 days. They show pages after you sign in, so do not share them.
+- **Several manuscripts:** every manuscript in your EM account is tracked. Results are saved per journal in `state.<journal code>.json`.
+- **Login rejected:** if any journal rejects the login, the whole workflow switches itself off so that your account does not get locked. The alert names the journal.
 
 ## Receive alerts through your lab's relay
 
@@ -129,4 +156,9 @@ chmod 600 config.env
 python tracker.py --dry-run
 ```
 
-If that works, run `python tracker.py` every 2 hours with cron. On Windows, use the GitHub setup.
+If that works, run the checks and the morning table with cron. On Windows, use the GitHub setup.
+
+```
+17 */2 * * *  cd /path/to/em-tracker && python tracker.py >> tracker.log 2>&1
+5 9 * * *     cd /path/to/em-tracker && python tracker.py --summary >> tracker.log 2>&1
+```

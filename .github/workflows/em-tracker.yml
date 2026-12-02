@@ -3,16 +3,17 @@ name: EM 투고 상태 확인 (EM status check)
 on:
   schedule:
     - cron: "17 */2 * * *"  # 2시간마다 매시 17분 (정각은 GitHub 실행이 밀리기 쉬워 피함)
+    - cron: "5 0 * * *"     # 매일 아침 현황표: UTC 00:05 = 한국 09:05 (끄려면 Variable DAILY_SUMMARY=off)
   workflow_dispatch:
     inputs:
       mode:
         description: "실행 방식 (mode)"
         type: choice
-        options: [check, test-slack, dry-run, debug]
+        options: [check, summary, test-slack, dry-run, debug]
         default: check
 
 permissions:
-  contents: write  # state.json 저장
+  contents: write  # state.<저널>.json 저장
   actions: write   # 로그인이 거부되면 이 워크플로를 꺼서 계정 잠금을 막는다
 
 concurrency:
@@ -25,10 +26,12 @@ jobs:
     timeout-minutes: 15
     env:
       TZ: Asia/Seoul
-      MODE: ${{ inputs.mode || 'check' }}
+      MODE: ${{ inputs.mode || (github.event.schedule == '5 0 * * *' && vars.DAILY_SUMMARY != 'off' && 'summary') || 'check' }}
       EM_SITE: ${{ secrets.EM_SITE }}
       EM_USERNAME: ${{ secrets.EM_USERNAME }}
       EM_PASSWORD: ${{ secrets.EM_PASSWORD }}
+      EM_ACCOUNTS: ${{ secrets.EM_ACCOUNTS }}  # 선택: 저널마다 계정이 다를 때 (JSON)
+      EM_IGNORE: ${{ vars.EM_IGNORE }}         # 선택: 감시하지 않을 원고 번호 (쉼표로 구분)
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
       SLACK_RELAY_URL: ${{ secrets.SLACK_RELAY_URL }}  # 선택: 연구실 알림 중계를 쓸 때 (웹훅 대신)
       SLACK_RELAY_KEY: ${{ secrets.SLACK_RELAY_KEY }}
@@ -55,6 +58,7 @@ jobs:
         run: |
           case "$MODE" in
             test-slack) python tracker.py --test-slack ;;
+            summary)    python tracker.py --summary ;;
             dry-run)    python tracker.py --dry-run ;;
             debug)      python tracker.py --dry-run --debug ;;
             *)          python tracker.py ;;
@@ -63,10 +67,10 @@ jobs:
       - name: 상태 저장
         if: always()
         run: |
-          if [ -f state.json ] && [ -n "$(git status --porcelain -- state.json)" ]; then
+          if [ -n "$(git status --porcelain -- 'state*.json')" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add state.json
+            git add -A -- 'state*.json'
             git commit -m "상태 갱신 $(date '+%Y-%m-%d %H:%M')"
             git push
           fi

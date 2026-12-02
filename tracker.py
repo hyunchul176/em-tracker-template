@@ -1,24 +1,28 @@
 #!/usr/bin/env python3
-"""Editorial Manager 투고 상태 감시: 원고 상태가 바뀌면 Slack으로 알린다.
+"""Editorial Manager 투고 상태 감시: 원고 상태가 바뀌면 Slack으로 알리고, 원하면 매일 아침 현황표를 보낸다.
 
-헤드리스 Chrome으로 Author Login → 저자 메뉴의 각 폴더(Submissions Being Processed 등)를 열어
-원고 목록(번호·제목·Status Date·Current Status)을 읽고, 직전 스냅샷(state.json)과 비교한다.
+헤드리스 Chrome으로 저널마다 Author Login → 저자 메뉴의 각 폴더(Submissions Being Processed 등)를 열어
+원고 목록(번호·제목·Status Date·Current Status)을 읽고, 저널별 직전 스냅샷(state.<저널>.json)과 비교한다.
 Current Status나 Status Date가 바뀐 원고만 알린다. 알림은 한국어나 영어로 보낸다(NOTIFY_LANG).
 설정은 환경변수(GitHub Actions에서는 Secrets·Variables)나 config.env에서 읽고, 환경변수가 우선한다.
 
   python3 tracker.py               # 1회 확인 (GitHub Actions·cron용)
-  python3 tracker.py --dry-run     # 알림 없이 결과만 출력, state.json도 갱신 안 함
+  python3 tracker.py --summary     # 확인한 뒤 모든 원고의 현황표를 한 통 보낸다 (매일 아침용)
+  python3 tracker.py --dry-run     # 알림 없이 결과만 출력, state 파일도 갱신 안 함
   python3 tracker.py --debug       # 단계별 HTML/스크린샷을 debug/ 에 저장
   python3 tracker.py --test-slack  # Slack 발송만 시험
 
 설정값
-  EM_SITE                       저널 EM 주소 (예: https://www.editorialmanager.com/abcd/) 또는 저널 코드(abcd)
-  EM_USERNAME, EM_PASSWORD      그 저널 EM의 저자 계정
+  EM_SITE                       저널 EM 주소나 저널 코드. 여러 저널이면 쉼표로 구분
+                                (예: https://www.editorialmanager.com/abcd/ 또는 abcd,safety,simpat)
+  EM_USERNAME, EM_PASSWORD      EM 저자 계정 (모든 저널 공통)
+  EM_ACCOUNTS                   저널마다 계정이 다를 때만 (선택, JSON): {"abcd": {"username": "...", "password": "..."}}
+  EM_IGNORE                     감시하지 않을 원고 번호 (선택, 쉼표로 구분. 예: 이미 거절된 원고)
   SLACK_WEBHOOK_URL             Slack Incoming Webhook 주소
   SLACK_RELAY_URL, SLACK_RELAY_KEY  연구실 알림 중계 주소와 내 개인 키 (받았다면 웹훅 대신 이것만)
   SLACK_BOT_TOKEN, SLACK_CHANNEL  웹훅 대신 Slack 봇으로 보낼 때 (선택)
   SLACK_MENTION                 알림 앞에 붙일 멘션 (선택, 예: <!channel>, 중계에는 쓰지 않음)
-  JOURNAL_NAME                  알림에 표시할 저널 이름 (선택)
+  JOURNAL_NAME                  알림에 표시할 저널 이름 (선택, 저널이 하나일 때만. 없으면 EM 화면에서 읽는다)
   NOTIFY_LANG                   알림과 실행 기록의 언어: ko(기본) 또는 en. 중계는 두 언어를 다 보내고 받는 쪽이 고른다
 """
 import argparse
@@ -38,9 +42,10 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 BASE = Path(__file__).resolve().parent
-CONFIG_F, STATE_F, LOCK_F = BASE / "config.env", BASE / "state.json", BASE / ".lock"
+CONFIG_F, LEGACY_STATE_F, LOCK_F = BASE / "config.env", BASE / "state.json", BASE / ".lock"
 DEBUG_DIR = BASE / "debug"
-CONFIG_KEYS = ("EM_SITE", "EM_USERNAME", "EM_PASSWORD", "SLACK_WEBHOOK_URL", "SLACK_RELAY_URL", "SLACK_RELAY_KEY",
+CONFIG_KEYS = ("EM_SITE", "EM_USERNAME", "EM_PASSWORD", "EM_ACCOUNTS", "EM_IGNORE",
+               "SLACK_WEBHOOK_URL", "SLACK_RELAY_URL", "SLACK_RELAY_KEY",
                "SLACK_BOT_TOKEN", "SLACK_CHANNEL", "SLACK_MENTION", "JOURNAL_NAME", "NOTIFY_LANG")
 # 처음 만든 서버판과 같은 봇 자격증명 파일: 설정에 Slack 값이 없을 때만 쓴다
 LEGACY_TOKEN_F, LEGACY_CHAN_F = Path.home() / ".av_slack_bot_token", Path.home() / ".av_slack_dm_channel"
@@ -54,7 +59,7 @@ MAX_SUBJECT, MAX_BODY = 150, 3900
 
 ARGS = None
 CFG: dict = {}
-SITE = ""
+SITE = ""  # 지금 확인 중인 저널 주소 (알림 글의 링크에 쓴다)
 UI_LANG = "ko"
 
 
@@ -107,6 +112,65 @@ def site_url(raw: str) -> str:
     return f"{u.scheme if local else 'https'}://{u.netloc}/{parts[0]}/"
 
 
+def journal_code(site: str) -> str:
+    return site.rstrip("/").rsplit("/", 1)[-1].lower()
+
+
+def journal_list(cfg: dict) -> list[dict]:
+    """EM_SITE(쉼표·공백·줄바꿈 구분)를 저널 목록으로. 저널마다 계정은 EM_ACCOUNTS가 있으면 그것을 쓴다."""
+    accounts = {}
+    if cfg.get("EM_ACCOUNTS"):
+        try:
+            accounts = {k.strip().lower(): v for k, v in json.loads(cfg["EM_ACCOUNTS"]).items()}
+        except (ValueError, AttributeError):  # 값은 비밀번호가 들어 있으니 기록에 남기지 않는다
+            sys.exit(tr('EM_ACCOUNTS가 올바른 JSON이 아닙니다. 예: {"abcd": {"username": "...", "password": "..."}}',
+                        'EM_ACCOUNTS is not valid JSON. Example: {"abcd": {"username": "...", "password": "..."}}'))
+    out, seen = [], set()
+    for raw in re.split(r"[,\s]+", cfg.get("EM_SITE", "")):
+        if not raw:
+            continue
+        site = site_url(raw)
+        code = journal_code(site)
+        if code in seen:
+            continue
+        seen.add(code)
+        acc = accounts.get(code) or {}
+        if not isinstance(acc, dict):
+            acc = {}
+        user, pw = acc.get("username") or cfg.get("EM_USERNAME", ""), acc.get("password") or cfg.get("EM_PASSWORD", "")
+        if not (user and pw):
+            sys.exit(tr(f"{code}: EM_USERNAME/EM_PASSWORD(또는 EM_ACCOUNTS의 {code})가 비어 있습니다",
+                        f"{code}: EM_USERNAME/EM_PASSWORD (or {code} in EM_ACCOUNTS) is empty"))
+        out.append({"site": site, "code": code, "username": user, "password": pw})
+    if not out:
+        require(cfg, ["EM_SITE"])
+    return out
+
+
+def ignored(cfg: dict) -> set[str]:
+    return {x.strip() for x in re.split(r"[,\s]+", cfg.get("EM_IGNORE", "")) if x.strip()}
+
+
+def state_path(code: str) -> Path:
+    return BASE / f"state.{code}.json"
+
+
+def load_state(code: str, first: bool) -> dict:
+    """저널별 상태. 저널 하나만 쓰던 때의 state.json이 있으면 첫 저널의 상태로 이어받는다."""
+    p = state_path(code)
+    if p.exists():
+        return json.loads(p.read_text(encoding="utf-8"))
+    if first and LEGACY_STATE_F.exists():
+        return json.loads(LEGACY_STATE_F.read_text(encoding="utf-8"))
+    return {}
+
+
+def save_state(code: str, state: dict, first: bool) -> None:
+    state_path(code).write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    if first and LEGACY_STATE_F.exists():
+        LEGACY_STATE_F.unlink()
+
+
 def gh_output(key: str, value: str) -> None:
     """GitHub Actions의 다음 단계에 값을 넘긴다 (로컬에서는 아무것도 하지 않음)."""
     out = os.environ.get("GITHUB_OUTPUT")
@@ -140,8 +204,10 @@ def post_json(url: str, payload: dict, headers: dict | None = None) -> tuple[int
         return e.code, e.read()
 
 
-def send_slack(msgs: dict) -> None:
-    """msgs = {"ko": (제목, 본문), "en": (제목, 본문)}. 제목에는 머리말을 붙이지 않은 채로 받는다."""
+def send_slack(msgs: dict, blocks: dict | None = None) -> None:
+    """msgs = {"ko": (제목, 본문), "en": (제목, 본문)}. 제목에는 머리말을 붙이지 않은 채로 받는다.
+    blocks = {"ko": [...], "en": [...]} 를 주면 Slack 표(Block Kit)로 보내고, 본문은 표를 못 그리는 곳의 대신 글이 된다.
+    Slack이 표를 거부하면 글로만 다시 보낸다."""
     relay, key = CFG.get("SLACK_RELAY_URL"), CFG.get("SLACK_RELAY_KEY")
     if relay or key:  # 연구실 중계: 받는 사람은 키가 정하고, 언어·머리말·이스케이프는 중계가 맡는다
         if not (relay and key):
@@ -151,7 +217,14 @@ def send_slack(msgs: dict) -> None:
             raise RuntimeError(tr("SLACK_RELAY_URL은 https:// 로 시작해야 합니다", "SLACK_RELAY_URL must start with https://"))
         subject, body = msgs[UI_LANG]
         payload = {"subject": subject, "body": body, **{lang: {"subject": s, "body": b} for lang, (s, b) in msgs.items()}}
+        if blocks:  # 중계가 표를 지원하면 쓰고, 아니면 본문(글)을 보낸다
+            payload["blocks"] = blocks[UI_LANG]
+            for lang in msgs:
+                payload[lang]["blocks"] = blocks[lang]
         code, raw = post_json(relay, payload, {"Authorization": f"Bearer {key}"})
+        if code == 400 and blocks:  # 표를 거부하는 중계: 글로만 다시
+            log(tr("중계가 표를 받지 않아 글로 다시 보냅니다", "The relay rejected the table; resending as text"))
+            return send_slack(msgs)
         try:
             res = json.loads(raw.decode() or "{}")
         except ValueError:
@@ -167,14 +240,20 @@ def send_slack(msgs: dict) -> None:
     subject, body = msgs[UI_LANG]
     mention = CFG.get("SLACK_MENTION", "")
     text = (f"{mention} " if mention else "") + f"*{esc(PREFIX[UI_LANG] + ' ' + subject)}*\n{esc(body)}"
+    extra = {"blocks": blocks[UI_LANG]} if blocks else {}
+    if blocks and mention:  # 표 메시지에도 멘션이 울리게 맨 앞에 둔다
+        extra["blocks"] = [{"type": "section", "text": {"type": "mrkdwn", "text": mention}}] + extra["blocks"]
     hook = CFG.get("SLACK_WEBHOOK_URL")
     if hook:
         if not (hook.startswith("https://hooks.slack.com/") or (LOCAL_TEST and hook.startswith("http://127.0.0.1"))):
             raise RuntimeError(tr("SLACK_WEBHOOK_URL은 https://hooks.slack.com/ 으로 시작해야 합니다",
                                   "SLACK_WEBHOOK_URL must start with https://hooks.slack.com/"))
-        code, raw = post_json(hook, {"text": text, "unfurl_links": False, "unfurl_media": False},
+        code, raw = post_json(hook, {"text": text, "unfurl_links": False, "unfurl_media": False, **extra},
                               {"Content-Type": "application/json; charset=utf-8"})
         res = raw.decode(errors="replace").strip()
+        if res != "ok" and blocks:
+            log(tr(f"Slack이 표를 받지 않아 글로 다시 보냅니다 ({res[:60]})", f"Slack rejected the table; resending as text ({res[:60]})"))
+            return send_slack(msgs)
         if res != "ok":
             raise RuntimeError(tr("Slack 웹훅 발송 실패", "Slack webhook failed") + f" (HTTP {code}): {res[:200]}")
         return
@@ -184,24 +263,28 @@ def send_slack(msgs: dict) -> None:
     if not (token and channel):
         raise RuntimeError(tr("Slack 설정이 없습니다: SLACK_WEBHOOK_URL(또는 SLACK_RELAY_URL과 SLACK_RELAY_KEY)을 넣으세요",
                               "No Slack settings: set SLACK_WEBHOOK_URL (or SLACK_RELAY_URL and SLACK_RELAY_KEY)"))
-    data = urllib.parse.urlencode({"channel": channel, "text": text,
-                                   "unfurl_links": "false", "unfurl_media": "false"}).encode()
-    req = urllib.request.Request(f"{SLACK_API}/chat.postMessage", data=data, headers={
-        "Authorization": f"Bearer {token}",
-        "Content-Type": "application/x-www-form-urlencoded"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        res = json.loads(r.read().decode())
+    code, raw = post_json(f"{SLACK_API}/chat.postMessage",
+                          {"channel": channel, "text": text, "unfurl_links": False, "unfurl_media": False, **extra},
+                          {"Content-Type": "application/json; charset=utf-8", "Authorization": f"Bearer {token}"})
+    try:
+        res = json.loads(raw.decode() or "{}")
+    except ValueError:
+        res = {}
+    if not res.get("ok") and blocks:
+        log(tr(f"Slack이 표를 받지 않아 글로 다시 보냅니다 ({res.get('error')})",
+               f"Slack rejected the table; resending as text ({res.get('error')})"))
+        return send_slack(msgs)
     if not res.get("ok"):
-        raise RuntimeError(tr("Slack 발송 실패", "Slack send failed") + f": {res.get('error')}")
+        raise RuntimeError(tr("Slack 발송 실패", "Slack send failed") + f": {res.get('error') or f'HTTP {code}'}")
 
 
-def notify(msgs: dict) -> None:
-    """발송에 실패하면 예외가 그대로 올라가 state.json이 갱신되지 않으므로, 다음 실행 때 다시 알린다."""
+def notify(msgs: dict, blocks: dict | None = None) -> None:
+    """발송에 실패하면 예외가 그대로 올라가 상태가 갱신되지 않으므로, 다음 실행 때 다시 알린다."""
     subject, body = msgs[UI_LANG]
     if ARGS.dry_run:
         print(f"\n===== [dry-run] {PREFIX[UI_LANG]} {subject} =====\n{body}\n")
         return
-    send_slack(msgs)
+    send_slack(msgs, blocks)
     log(tr("Slack 발송: ", "Sent to Slack: ") + subject)
 
 
@@ -241,30 +324,33 @@ def frames_text(page) -> str:
     return "\n".join(out)
 
 
-def login(page, cfg: dict) -> None:
-    page.goto(SITE + "default2.aspx", wait_until="networkidle", timeout=60000)
+def login(page, site: str, username: str, password: str, tag: str) -> None:
+    page.goto(site + "default2.aspx", wait_until="networkidle", timeout=60000)
     clear_overlays(page)
     page.click("#Login")
     page.wait_for_function("() => !!document.querySelector('iframe#content')", timeout=30000)
     fr = content_frame(page)
-    fr.wait_for_selector("#username", timeout=30000)
+    fr.wait_for_selector("#username", state="attached", timeout=30000)
     page.wait_for_timeout(1500)
     clear_overlays(page)
-    dump(page, "01_login_form")
-    fr.fill("#username", cfg["EM_USERNAME"])
-    fr.fill("#passwordTextbox", cfg["EM_PASSWORD"])
+    # Elsevier 저널은 아이디/비밀번호 칸을 접어 둔다("Alternatively, use your username and password"): 펼친다
+    fr.evaluate("document.querySelector('details#traditionalLoginCollapsible')?.setAttribute('open', '')")
+    fr.wait_for_selector("#username", timeout=30000)
+    dump(page, f"{tag}_01_login_form")
+    fr.fill("#username", username)
+    fr.fill("#passwordTextbox", password)
     fr.click("input[name=authorLogin]")
     # 로그인 후 저자 메뉴 폴더 링크가 보일 때까지 대기 (최대 60초)
     for _ in range(60):
         page.wait_for_timeout(1000)
         clear_overlays(page)
         if find_folders(page):
-            dump(page, "02_after_login")
+            dump(page, f"{tag}_02_after_login")
             return
         hint = next((ln.strip() for ln in frames_text(page).splitlines()
                      if LOGIN_ERR_RE.search(ln)), "")
         if hint:
-            dump(page, "02_login_failed")
+            dump(page, f"{tag}_02_login_failed")
             raise AuthError(hint)
         # 익명화 안내 등 중간 확인 창이 있으면 진행
         for f in page.frames:
@@ -274,7 +360,7 @@ def login(page, cfg: dict) -> None:
                     btn.first.click()
             except Exception:
                 pass
-    dump(page, "02_login_failed")
+    dump(page, f"{tag}_02_login_failed")
     raise RuntimeError("The author menu did not appear within 60 s after login (the site layout may have changed)")
 
 
@@ -297,6 +383,18 @@ def find_folders(page) -> list[dict]:
         if found:
             return found
     return []
+
+
+def page_journal_name(page) -> str:
+    """EM 화면 머리의 저널 이름 (<div id="journalName">)."""
+    for fr in page.frames:
+        try:
+            name = fr.evaluate("(document.getElementById('journalName')?.innerText || '').trim()")
+        except Exception:
+            continue
+        if name:
+            return re.sub(r"\s+", " ", name)[:100]
+    return ""
 
 
 EXTRACT_JS = r"""
@@ -357,36 +455,38 @@ def launch(p):
         return p.chromium.launch(headless=True)
 
 
-def scrape(cfg: dict) -> dict:
-    with sync_playwright() as p:
-        browser = launch(p)
-        page = browser.new_page(viewport={"width": 1400, "height": 1000})
-        page.set_default_timeout(60000)
+def scrape(browser, j: dict) -> dict:
+    """저널 하나를 확인한다. 저널마다 새 브라우저 문맥(쿠키 분리)을 쓴다."""
+    ctx = browser.new_context(viewport={"width": 1400, "height": 1000})
+    page = ctx.new_page()
+    page.set_default_timeout(60000)
+    tag = j["code"]
+    try:
+        login(page, j["site"], j["username"], j["password"], tag)
+        journal = page_journal_name(page)
+        folders = find_folders(page)
+        items = {}
+        for n, folder in enumerate(folders):
+            if folder["count"] == 0 or not folder["href"]:
+                continue
+            name = folder["name"]
+            for rec in read_folder(page, folder, f"{tag}_03_folder{n}"):
+                num = pick(rec, r"manuscript number")
+                title = pick(rec, r"^title|article title")
+                key = num or title or f"{name}#raw"
+                items[key] = {"folder": name, "number": num, "title": title,
+                              "status": pick(rec, r"current status"), "status_date": pick(rec, r"status date"),
+                              "fields": rec}
         try:
-            login(page, cfg)
-            folders = find_folders(page)
-            items = {}
-            for n, folder in enumerate(folders):
-                if folder["count"] == 0 or not folder["href"]:
-                    continue
-                name = folder["name"]
-                for rec in read_folder(page, folder, f"03_folder{n}"):
-                    num = pick(rec, r"manuscript number")
-                    title = pick(rec, r"^title|article title")
-                    key = num or title or f"{name}#raw"
-                    items[key] = {"folder": name, "number": num, "title": title,
-                                  "status": pick(rec, r"current status"), "status_date": pick(rec, r"status date"),
-                                  "fields": rec}
-            try:
-                page.locator("a:text-matches('^\\s*logout\\s*$', 'i')").first.click(timeout=5000)
-            except Exception:
-                pass
-            return {"folders": {f["name"]: f["count"] for f in folders}, "items": items}
+            page.locator("a:text-matches('^\\s*logout\\s*$', 'i')").first.click(timeout=5000)
         except Exception:
-            dump(page, "99_error")
-            raise
-        finally:
-            browser.close()
+            pass
+        return {"journal": journal, "folders": {f["name"]: f["count"] for f in folders}, "items": items}
+    except Exception:
+        dump(page, f"{tag}_99_error")
+        raise
+    finally:
+        ctx.close()
 
 
 # ---------------------------------------------------------------- 비교
@@ -406,6 +506,12 @@ def diff(old: dict, new: dict) -> list[dict]:
             out.append({"kind": "changed", "item": it, "prev": prev})
     out += [{"kind": "gone", "item": it} for k, it in o.items() if k not in n]
     return out
+
+
+def drop_ignored(snap: dict, ign: set[str]) -> dict:
+    if "items" not in snap:
+        return snap
+    return {**snap, "items": {k: v for k, v in snap["items"].items() if k not in ign}}
 
 
 # ---------------------------------------------------------------- 알림 글 (한국어·영어)
@@ -458,7 +564,7 @@ def change_text(lang: str, c: dict) -> str:
     return t("새 원고: ", "New: ") + text if c["kind"] == "new" else text
 
 
-def m_change(lang: str, changes: list[dict]) -> tuple[str, str]:
+def m_change(lang: str, journal: str, changes: list[dict]) -> tuple[str, str]:
     t = by_lang(lang)
     if len(changes) == 1:
         kind, st = changes[0]["kind"], changes[0]["item"].get("status")
@@ -470,7 +576,7 @@ def m_change(lang: str, changes: list[dict]) -> tuple[str, str]:
             subject = t(f"논문 상태 변경: {st}", f"Status changed: {st}") if st else t("논문 상태 변경", "Status changed")
     else:
         subject = t(f"논문 상태 변경 {len(changes)}건", f"{len(changes)} status changes")
-    return subject, "\n\n".join(change_text(lang, c) for c in changes) + f"\n\n{SITE}default2.aspx"
+    return subject, f"{journal}\n\n" + "\n\n".join(change_text(lang, c) for c in changes) + f"\n\n{SITE}default2.aspx"
 
 
 def m_start(lang: str, journal: str, snap: dict) -> tuple[str, str]:
@@ -483,35 +589,37 @@ def m_start(lang: str, journal: str, snap: dict) -> tuple[str, str]:
             + f"\n\n{items}\n\n{SITE}default2.aspx")
 
 
-def m_auth(lang: str, hint: str) -> tuple[str, str]:
+def m_auth(lang: str, journal: str, hint: str) -> tuple[str, str]:
     t = by_lang(lang)
     if IN_ACTIONS:  # 저장소에 비밀번호 해시를 남기지 않고, 워크플로가 스스로 꺼져 재시도를 막는다
         how = t("계정 잠금을 막기 위해 이 GitHub Actions 워크플로를 껐습니다.\n"
-                "Secrets의 EM_USERNAME/EM_PASSWORD를 고친 뒤 Actions 탭에서 워크플로를 다시 켜세요(Enable workflow).",
+                "Secrets의 EM_USERNAME/EM_PASSWORD(또는 EM_ACCOUNTS)를 고친 뒤 Actions 탭에서 워크플로를 다시 켜세요"
+                "(Enable workflow).",
                 "To avoid locking your account, this GitHub Actions workflow has been turned off.\n"
-                "Fix EM_USERNAME/EM_PASSWORD in Secrets, then turn the workflow back on in the Actions tab (Enable workflow).")
+                "Fix EM_USERNAME/EM_PASSWORD (or EM_ACCOUNTS) in Secrets, then turn the workflow back on in the "
+                "Actions tab (Enable workflow).")
     else:
-        how = t(f"계정 잠금을 막기 위해 config.env의 EM_USERNAME/EM_PASSWORD가 바뀔 때까지 확인을 멈춥니다.\n설정 파일: {CONFIG_F}",
-                f"To avoid locking your account, checks are paused until EM_USERNAME/EM_PASSWORD in config.env change.\n"
-                f"Config file: {CONFIG_F}")
-    return (t("Editorial Manager 로그인이 거부되었습니다", "Editorial Manager rejected the login"),
+        how = t(f"계정 잠금을 막기 위해 config.env의 이 저널 계정이 바뀔 때까지 이 저널 확인을 멈춥니다.\n설정 파일: {CONFIG_F}",
+                f"To avoid locking your account, checks of this journal are paused until its account in config.env "
+                f"changes.\nConfig file: {CONFIG_F}")
+    return (t(f"{journal} 로그인이 거부되었습니다", f"{journal} rejected the login"),
             t("EM 화면의 안내: ", "Message from EM: ") + f"{hint}\n\n{how}")
 
 
-def m_failing(lang: str, err: str) -> tuple[str, str]:
+def m_failing(lang: str, journal: str, err: str) -> tuple[str, str]:
     t = by_lang(lang)
     where = t("GitHub Actions 실행 기록을 보세요.", "See the GitHub Actions run log.") if IN_ACTIONS \
         else t("기록: ", "Log: ") + str(BASE / "tracker.log")
-    return (t("상태 확인이 계속 실패합니다", "Status checks keep failing"),
+    return (t(f"{journal} 상태 확인이 계속 실패합니다", f"{journal} status checks keep failing"),
             t(f"{FAIL_ALERT_AFTER}회 연속으로 Editorial Manager 확인에 실패했습니다. 사이트 구조가 바뀌었거나 네트워크 문제일 수 있습니다.",
               f"Checking Editorial Manager failed {FAIL_ALERT_AFTER} times in a row. "
               "The site layout may have changed, or there may be a network problem.")
             + "\n\n" + t("마지막 오류: ", "Last error: ") + f"{err}\n{where}")
 
 
-def m_recovered(lang: str) -> tuple[str, str]:
+def m_recovered(lang: str, journal: str) -> tuple[str, str]:
     t = by_lang(lang)
-    return (t("상태 확인이 다시 정상 동작합니다", "Status checks are working again"),
+    return (t(f"{journal} 상태 확인이 다시 정상 동작합니다", f"{journal} status checks are working again"),
             t("앞으로 상태가 바뀐 원고가 있으면 다시 알려 드립니다.", "You will be alerted again when a manuscript's status changes."))
 
 
@@ -521,13 +629,158 @@ def m_test(lang: str) -> tuple[str, str]:
                                 "Editorial Manager status alerts are set up correctly.")
 
 
+# ---------------------------------------------------------------- 아침 현황표
+def days_since(date_str: str, now: datetime) -> str:
+    for fmt in ("%b %d, %Y", "%d %b %Y", "%Y-%m-%d"):
+        try:
+            return str((now - datetime.strptime(date_str, fmt)).days)
+        except ValueError:
+            pass
+    return ""
+
+
+def summary_rows(lang: str, results: list[dict], now: datetime) -> tuple[list[list[str]], list[str], list[str]]:
+    """표 행(머리 행 포함), 원고마다 저널·제목 줄, 확인 실패 안내."""
+    t = by_lang(lang)
+    rows = [[t("원고번호", "Manuscript"), t("상태", "Status"), "Status Date", t("경과일", "Days")]]
+    titles, notes = [], []
+    for r in results:
+        mark = "" if r["ok"] else " (!)"
+        if not r["ok"]:
+            notes.append(f"⚠ {r['journal']}: " + t(f"이번 확인 실패. 마지막으로 확인된 상태입니다 ({r['error'][:80]})",
+                                                  f"this check failed; showing the last known status ({r['error'][:80]})"))
+        items = list(r["items"].values())
+        if not items:
+            rows.append([r["journal"][:30] + mark, t("(원고 없음)", "(no manuscripts)"), "-", "-"])
+        for it in items:
+            sd = it.get("status_date") or "-"
+            d = days_since(sd, now)
+            rows.append([(it.get("number") or "-") + mark, it.get("status") or "-", sd, (t(f"{d}일", d) if d else "-")])
+            titles.append(f"• {it.get('number') or '-'} ({r['journal']})\n   {it.get('title') or ''}")
+    return rows, titles, notes
+
+
+def text_table(rows: list[list[str]]) -> str:
+    """표를 못 그리는 곳에 보낼 글 표 (코드 블록 안에 칸을 맞춘다)."""
+    widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+    fmt = lambda r: "  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip()
+    return "```\n" + "\n".join([fmt(rows[0]), "  ".join("-" * w for w in widths)] + [fmt(r) for r in rows[1:]]) + "\n```"
+
+
+def cell(text: str, bold: bool = False) -> dict:
+    """Slack 표 칸. 빈 칸은 거부되므로 공백으로 바꾼다."""
+    el = {"type": "text", "text": str(text) if text not in (None, "") else " "}
+    if bold:
+        el["style"] = {"bold": True}
+    return {"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": [el]}]}
+
+
+def m_summary(lang: str, results: list[dict], now: datetime) -> tuple[str, str]:
+    t = by_lang(lang)
+    rows, titles, notes = summary_rows(lang, results, now)
+    subject = t(f"오늘의 투고 현황 ({now:%m/%d}, {len(titles)}편)", f"Submission status ({now:%b %d}, {len(titles)})") \
+        + (t(" ⚠ 확인 필요", " ⚠ check needed") if notes else "")
+    parts = [text_table(rows)] + (["\n".join(notes)] if notes else []) + (["\n".join(titles)] if titles else [])
+    return subject, "\n\n".join(parts)
+
+
+def summary_blocks(lang: str, results: list[dict], now: datetime, subject: str) -> list[dict]:
+    rows, titles, notes = summary_rows(lang, results, now)
+    blocks = [
+        {"type": "header", "text": {"type": "plain_text", "text": f"📄 {subject}"[:150], "emoji": True}},
+        {"type": "table",
+         "column_settings": [{"is_wrapped": True}, {"is_wrapped": True}, {"align": "center"}, {"align": "right"}],
+         "rows": [[cell(c, bold=True) for c in rows[0]]] + [[cell(c) for c in r] for r in rows[1:]]},
+    ]
+    if notes:
+        blocks.append({"type": "section", "text": {"type": "plain_text", "text": "\n".join(notes)[:3000], "emoji": True}})
+    if titles:
+        blocks.append({"type": "context",
+                       "elements": [{"type": "plain_text", "text": "\n".join(titles)[:3000], "emoji": True}]})
+    return blocks
+
+
+def send_summary(results: list[dict]) -> None:
+    now = datetime.now()
+    msgs = both(m_summary, results=results, now=now)
+    blocks = {lang: summary_blocks(lang, results, now, msgs[lang][0]) for lang in msgs}
+    notify(msgs, blocks)
+
+
 # ---------------------------------------------------------------- 실행
+def check_journal(browser, j: dict, first: bool, ign: set[str], now: str) -> dict:
+    """저널 하나를 확인하고 알린다. 결과: {"journal", "ok", "items", "error", "auth"}.
+    알림 발송이 실패하면 예외가 올라가고, 이 저널의 상태는 저장되지 않아 다음 실행 때 다시 알린다."""
+    global SITE
+    SITE = j["site"]
+    code = j["code"]
+    state = load_state(code, first)
+    fixed_name = CFG.get("JOURNAL_NAME") if CFG.get("_single") else ""
+    journal = fixed_name or state.get("journal") or code
+    cred = hashlib.sha256(f"{j['username']}\0{j['password']}".encode()).hexdigest()
+    result = {"journal": journal, "ok": False, "items": drop_ignored(state, ign).get("items", {}),
+              "error": "", "auth": False}
+    if not IN_ACTIONS and state.get("bad_cred") == cred:
+        log(tr(f"{code}: 이전에 거부된 아이디/비밀번호 그대로라 건너뜀 (config.env 수정 후 재개)",
+               f"{code}: skipped, this username/password was rejected before (edit config.env to resume)"))
+        result["error"] = tr("로그인 거부됨", "login rejected")
+        return result
+    try:
+        snap = scrape(browser, j)
+    except AuthError as e:
+        log(tr(f"{code}: 로그인 거부: ", f"{code}: login rejected: ") + str(e))
+        result.update(error=tr("로그인 거부됨", "login rejected"), auth=True)
+        if not IN_ACTIONS and not ARGS.dry_run:  # 알림 발송이 실패해도 재시도는 막히도록 먼저 저장
+            save_state(code, {**state, "bad_cred": cred}, first)
+        try:
+            notify(both(m_auth, journal=journal, hint=str(e)))
+        except Exception as se:  # 발송이 실패해도 auth 표시는 남겨야 워크플로가 꺼진다
+            log(tr("알림 발송 실패: ", "Sending the alert failed: ") + str(se))
+            result["error"] += f" / {se}"
+        return result
+    except Exception as e:
+        state["fail_count"] = state.get("fail_count", 0) + 1
+        log(tr(f"{code}: 확인 실패 ({state['fail_count']}회 연속): ", f"{code}: check failed ({state['fail_count']} in a row): ")
+            + str(e))
+        traceback.print_exc()
+        if not ARGS.dry_run:
+            save_state(code, state, first)
+        result["error"] = (str(e).splitlines() or [type(e).__name__])[0]
+        if state["fail_count"] == FAIL_ALERT_AFTER:
+            notify(both(m_failing, journal=journal, err=str(e)[:500]))
+        return result
+
+    journal = fixed_name or snap.get("journal") or journal
+    snap = drop_ignored(snap, ign)
+    old = drop_ignored(state, ign)  # 무시할 원고는 양쪽에서 다 빼므로 '사라졌습니다' 알림도 나가지 않는다
+    recovered = state.get("fail_count", 0) >= FAIL_ALERT_AFTER
+    if "items" not in state:
+        notify(both(m_start, journal=journal, snap=snap))
+    else:
+        changes = diff(old, snap)
+        if changes:
+            notify(both(m_change, journal=journal, changes=changes))
+        else:
+            log(tr(f"{code}: 변경 없음 | ", f"{code}: no change | ")
+                + (" / ".join(f"{it['number'] or it['folder']}: {it['status']}" for it in snap["items"].values()) or "-"))
+        if recovered:
+            notify(both(m_recovered, journal=journal))
+    if not ARGS.dry_run:
+        new_state = {**snap, "journal": journal, "fail_count": 0}
+        if not IN_ACTIONS:  # Actions에서는 확인 시각을 빼서, 바뀐 것이 없으면 커밋도 생기지 않게 한다
+            new_state["checked_at"] = now
+        save_state(code, new_state, first)
+    result.update(journal=journal, ok=True, items=snap["items"])
+    return result
+
+
 def main() -> None:
-    global ARGS, CFG, SITE, UI_LANG
+    global ARGS, CFG, UI_LANG
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--debug", action="store_true")
     ap.add_argument("--test-slack", action="store_true")
+    ap.add_argument("--summary", action="store_true", help="확인한 뒤 모든 원고의 현황표를 한 통 보낸다")
     ARGS = ap.parse_args()
 
     CFG = cfg = load_config()
@@ -548,55 +801,34 @@ def main() -> None:
         log(tr("Secrets(EM_SITE, EM_USERNAME, EM_PASSWORD)가 아직 없어 건너뜀",
                "Skipped: the Secrets EM_SITE, EM_USERNAME and EM_PASSWORD are not set yet"))
         return
-    require(cfg, ["EM_SITE", "EM_USERNAME", "EM_PASSWORD"])
-    SITE = site_url(cfg["EM_SITE"])
-    journal = cfg.get("JOURNAL_NAME") or SITE.rstrip("/").rsplit("/", 1)[-1]
-
-    state = json.loads(STATE_F.read_text(encoding="utf-8")) if STATE_F.exists() else {}
+    require(cfg, ["EM_SITE"])
+    journals = journal_list(cfg)
+    cfg["_single"] = len(journals) == 1
+    ign = ignored(cfg)
     now = f"{datetime.now():%Y-%m-%d %H:%M}"
-    cred = hashlib.sha256(f"{cfg['EM_USERNAME']}\0{cfg['EM_PASSWORD']}".encode()).hexdigest()
-    if not IN_ACTIONS and state.get("bad_cred") == cred:
-        log(tr("이전에 거부된 아이디/비밀번호 그대로라 건너뜀 (config.env 수정 후 재개)",
-               "Skipped: this username/password was rejected before (edit config.env to resume)"))
-        return
-    try:
-        snap = scrape(cfg)
-    except AuthError as e:
-        log(tr("로그인 거부: ", "Login rejected: ") + str(e))
-        if IN_ACTIONS:  # 저장소에 비밀번호 해시를 남기지 않고, 워크플로가 스스로 꺼져 재시도를 막는다
-            gh_output("auth_error", "true")
-        elif not ARGS.dry_run:  # 알림 발송이 실패해도 재시도는 막히도록 먼저 저장
-            STATE_F.write_text(json.dumps({**state, "bad_cred": cred}, ensure_ascii=False, indent=2), encoding="utf-8")
-        notify(both(m_auth, hint=str(e)))
-        sys.exit(1)
-    except Exception as e:
-        state["fail_count"] = state.get("fail_count", 0) + 1
-        log(tr(f"확인 실패 ({state['fail_count']}회 연속): ", f"Check failed ({state['fail_count']} in a row): ") + str(e))
-        traceback.print_exc()
-        if not ARGS.dry_run:
-            STATE_F.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-        if state["fail_count"] == FAIL_ALERT_AFTER:
-            notify(both(m_failing, err=str(e)[:500]))
-        sys.exit(1)
 
-    recovered = state.get("fail_count", 0) >= FAIL_ALERT_AFTER
-    if "items" not in state:
-        notify(both(m_start, journal=journal, snap=snap))
-    else:
-        changes = diff(state, snap)
-        if changes:
-            notify(both(m_change, changes=changes))
-        else:
-            log(tr("변경 없음 | ", "No change | ")
-                + " / ".join(f"{it['number'] or it['folder']}: {it['status']}" for it in snap["items"].values()))
-        if recovered:
-            notify(both(m_recovered))
+    results, failed = [], False
+    with sync_playwright() as p:
+        browser = launch(p)
+        try:
+            for n, j in enumerate(journals):
+                try:
+                    results.append(check_journal(browser, j, n == 0, ign, now))
+                except Exception as e:  # 알림 발송 실패: 이 저널은 다음 실행 때 다시 알린다
+                    log(f"{j['code']}: " + tr("알림 발송 실패: ", "sending the alert failed: ") + str(e))
+                    failed = True
+                    st = drop_ignored(load_state(j["code"], n == 0), ign)
+                    results.append({"journal": st.get("journal") or j["code"], "ok": False,
+                                    "items": st.get("items", {}), "error": str(e), "auth": False})
+        finally:
+            browser.close()
 
-    if not ARGS.dry_run:
-        new_state = {**snap, "fail_count": 0}
-        if not IN_ACTIONS:  # Actions에서는 확인 시각을 빼서, 바뀐 것이 없으면 커밋도 생기지 않게 한다
-            new_state["checked_at"] = now
-        STATE_F.write_text(json.dumps(new_state, ensure_ascii=False, indent=2), encoding="utf-8")
+    if any(r["auth"] for r in results) and IN_ACTIONS:
+        gh_output("auth_error", "true")  # 다음 단계가 워크플로를 꺼서 계정 잠금을 막는다
+    if ARGS.summary:
+        send_summary(results)
+    if failed or not all(r["ok"] for r in results):
+        sys.exit(1)
 
 
 if __name__ == "__main__":
