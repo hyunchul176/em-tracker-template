@@ -56,6 +56,9 @@ LOCAL_TEST = os.environ.get("EM_TRACKER_TEST") == "1"  # 로컬 모의 사이트
 SLACK_API = (os.environ.get("EM_TRACKER_SLACK_API") if LOCAL_TEST else None) or "https://slack.com/api"
 PREFIX = {"ko": "[EM 감시]", "en": "[EM Watch]"}  # 알림 제목 머리말 (중계는 받는 쪽에서 붙인다)
 MAX_SUBJECT, MAX_BODY = 150, 3900
+# Cloudflare가 파이썬 기본 User-Agent(Python-urllib/…)를 403 "error code: 1010"으로 막는다(연구실 중계에서 확인, 2026-12-03).
+# 그래서 모든 요청에 이 이름을 붙인다.
+USER_AGENT = "em-tracker/1.0 (+https://github.com/hyunchul176/em-tracker-template)"
 
 ARGS = None
 CFG: dict = {}
@@ -196,7 +199,7 @@ def esc(s: str) -> str:
 
 def post_json(url: str, payload: dict, headers: dict | None = None) -> tuple[int, bytes]:
     req = urllib.request.Request(url, data=json.dumps(payload, ensure_ascii=False).encode(),
-                                 headers={"Content-Type": "application/json", **(headers or {})})
+                                 headers={"Content-Type": "application/json", "User-Agent": USER_AGENT, **(headers or {})})
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
             return r.status, r.read()
@@ -226,13 +229,18 @@ def send_slack(msgs: dict, blocks: dict | None = None) -> None:
             log(tr("중계가 표를 받지 않아 글로 다시 보냅니다", "The relay rejected the table; resending as text"))
             return send_slack(msgs)
         try:
-            res = json.loads(raw.decode() or "{}")
+            res = json.loads(raw.decode(errors="replace") or "{}")
         except ValueError:
-            res = {}
-        if not isinstance(res, dict):
-            res = {}
-        if code == 200 and res.get("ok") is True:
+            res = None  # JSON이 아니면 중계까지 가지 못한 것이다 (앞단 Cloudflare 등)
+        if code == 200 and isinstance(res, dict) and res.get("ok") is True:
             return
+        if not isinstance(res, dict):
+            text = raw.decode(errors="replace").strip()[:80]
+            raise RuntimeError(tr("알림 중계 실패", "Relay failed") + f" (HTTP {code}, {text or '-'}): " + tr(
+                "중계 서버 앞단에서 요청이 막혔습니다. 키 문제가 아닙니다. 'error code: 1010'이면 User-Agent가 막힌 것이니 "
+                "tracker.py를 템플릿의 최신판으로 바꾸세요",
+                "the request was blocked before it reached the relay, so this is not a key problem. With "
+                "'error code: 1010' the User-Agent was blocked: update tracker.py from the latest template"))
         why = RELAY_WHY.get(code, ("중계 서버의 응답이 예상과 다릅니다", "unexpected reply from the relay"))
         err = str(res.get("error") or "")[:60]
         raise RuntimeError(tr("알림 중계 실패", "Relay failed") + f" (HTTP {code}{', ' + err if err else ''}): " + tr(*why))

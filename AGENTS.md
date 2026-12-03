@@ -155,6 +155,7 @@ Read the run log first (`gh run view <id> -R OWNER/REPO --log`).
 | `does not match any records` / "rejected the login" | The username or password is wrong for that journal, and the workflow has turned itself off. The person gets a working username and password (Send Login Details on that journal's EM page) and runs `gh secret set` again, or adds `EM_ACCOUNTS` for that journal. Then `gh workflow enable em-tracker.yml -R OWNER/REPO` and run `dry-run`. |
 | `EM_SITE is not an Editorial Manager journal address` | Fix the code with step 3's check. |
 | "SLACK_RELAY_KEY is not valid" or "revoked" | The key was mistyped or has been replaced. The person presses "내 키 받기" (Send my key) on the hub page again, or asks the lab admin. Then you set `SLACK_RELAY_KEY` from the new message. |
+| "blocked before it reached the relay" / `error code: 1010` | Not a key problem. Cloudflare in front of the relay blocked the request's User-Agent. The current `tracker.py` sends its own User-Agent; a repository made from an older template needs `tracker.py` replaced with the current one from this template. |
 | "Slack webhook failed" | The webhook address is wrong or was deleted. Make a new one (README step 2). |
 | A timeout, or the author menu does not appear | Run mode `debug`. The step-by-step screenshots appear under the run's Artifacts (`gh run download <id> -R OWNER/REPO -n debug`). They show a logged-in EM page, so look at them locally and do not share them. |
 | `Skipped: the Secrets ... are not set yet` | Step 4 is not done yet. |
