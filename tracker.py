@@ -510,9 +510,36 @@ def diff(old: dict, new: dict) -> list[dict]:
         elif "_raw" in it["fields"] or "_raw" in prev.get("fields", {}):
             if prev.get("fields") != it["fields"]:
                 out.append({"kind": "raw", "item": it})
-        elif (prev.get("status"), prev.get("status_date")) != (it["status"], it["status_date"]):
+        elif prev.get("status") != it["status"]:
             out.append({"kind": "changed", "item": it, "prev": prev})
+        elif prev.get("status_date") != it["status_date"]:  # 상태는 그대로, 날짜만 (심사위원 쪽 움직임 등)
+            out.append({"kind": "date", "item": it, "prev": prev})
     out += [{"kind": "gone", "item": it} for k, it in o.items() if k not in n]
+    return out
+
+
+def base_number(number: str) -> str:
+    """수정본 번호(…R1, …R2)에서 라운드 꼬리를 뗀 원래 원고 번호."""
+    return re.sub(r"R\d+$", "", number or "")
+
+
+def submitted_date(it: dict) -> str:
+    """EM 목록의 첫 투고일 칸 (새 원고 폴더에만 있다: Initial Date Submitted)."""
+    return pick(it.get("fields", {}), r"initial date submitted|original submission")
+
+
+def round_date(it: dict) -> str:
+    """이번 라운드를 시작한 날: 수정본은 Date Submission Began, 첫 라운드는 첫 투고일."""
+    return pick(it.get("fields", {}), r"date submission began") or submitted_date(it)
+
+
+def remember_first(memory: dict, items: dict) -> dict:
+    """원래 원고 번호마다 첫 투고일을 기억한다. 수정본(R1, R2…) 목록에는 첫 투고일이 나오지 않기 때문이다."""
+    out = dict(memory)
+    for it in items.values():
+        d, base = submitted_date(it), base_number(it.get("number", ""))
+        if d and base and base not in out:
+            out[base] = d
     return out
 
 
@@ -550,7 +577,12 @@ def item_text(lang: str, it: dict, prev: dict | None = None) -> str:
     for f, label in (("status", "Current Status"), ("status_date", "Status Date")):
         new = it.get(f) or "-"
         old = (prev or {}).get(f) or "-"
-        lines.append(f"{label}: {old} → {new}" if prev is not None and old != new else f"{label}: {new}")
+        if prev is not None and old != new:
+            lines.append(f"{label}: {old} → {new}")
+        elif prev is not None and f == "status":
+            lines.append(f"{label}: {new} " + t("(그대로)", "(unchanged)"))
+        else:
+            lines.append(f"{label}: {new}")
     return "\n".join(lines)
 
 
@@ -580,8 +612,12 @@ def m_change(lang: str, journal: str, changes: list[dict]) -> tuple[str, str]:
             subject = t("원고가 목록에서 사라졌습니다", "A manuscript is no longer listed")
         elif kind == "new":
             subject = t(f"새 원고: {st}", f"New manuscript: {st}") if st else t("새 원고", "New manuscript")
+        elif kind == "date":
+            subject = t(f"상태 날짜 갱신: {st} (상태 그대로)", f"Status date updated: {st} (status unchanged)")
         else:
             subject = t(f"논문 상태 변경: {st}", f"Status changed: {st}") if st else t("논문 상태 변경", "Status changed")
+    elif all(c["kind"] == "date" for c in changes):
+        subject = t(f"상태 날짜 갱신 {len(changes)}건 (상태 그대로)", f"{len(changes)} status dates updated (status unchanged)")
     else:
         subject = t(f"논문 상태 변경 {len(changes)}건", f"{len(changes)} status changes")
     return subject, f"{journal}\n\n" + "\n\n".join(change_text(lang, c) for c in changes) + f"\n\n{SITE}default2.aspx"
@@ -650,8 +686,10 @@ def days_since(date_str: str, now: datetime) -> str:
 def summary_rows(lang: str, results: list[dict], now: datetime) -> tuple[list[list[str]], list[str], list[str]]:
     """표 행(머리 행 포함), 원고마다 저널·제목 줄, 확인 실패 안내."""
     t = by_lang(lang)
-    rows = [[t("원고번호", "Manuscript"), t("상태", "Status"), "Status Date", t("경과일", "Days")]]
+    rows = [[t("원고번호", "Manuscript"), t("상태", "Status"), "Status Date",
+             t("상태 경과", "In status"), t("라운드 경과", "This round"), t("투고 경과", "Since submission")]]
     titles, notes = [], []
+    days = lambda d: (t(f"{x}일", f"{x}d") if (x := days_since(d, now)) else "-") if d else "-"
     for r in results:
         mark = "" if r["ok"] else " (!)"
         if not r["ok"]:
@@ -659,11 +697,13 @@ def summary_rows(lang: str, results: list[dict], now: datetime) -> tuple[list[li
                                                   f"this check failed; showing the last known status ({r['error'][:80]})"))
         items = list(r["items"].values())
         if not items:
-            rows.append([r["journal"][:30] + mark, t("(원고 없음)", "(no manuscripts)"), "-", "-"])
+            rows.append([r["journal"][:30] + mark, t("(원고 없음)", "(no manuscripts)"), "-", "-", "-", "-"])
+        first = r.get("first_submitted", {})
         for it in items:
-            sd = it.get("status_date") or "-"
-            d = days_since(sd, now)
-            rows.append([(it.get("number") or "-") + mark, it.get("status") or "-", sd, (t(f"{d}일", d) if d else "-")])
+            sd = it.get("status_date") or ""
+            sub = submitted_date(it) or first.get(base_number(it.get("number", "")), "")
+            rows.append([(it.get("number") or "-") + mark, it.get("status") or "-", sd or "-",
+                         days(sd), days(round_date(it)), days(sub)])
             titles.append(f"• {it.get('number') or '-'} ({r['journal']})\n   {it.get('title') or ''}")
     return rows, titles, notes
 
@@ -697,7 +737,8 @@ def summary_blocks(lang: str, results: list[dict], now: datetime, subject: str) 
     blocks = [
         {"type": "header", "text": {"type": "plain_text", "text": f"📄 {subject}"[:150], "emoji": True}},
         {"type": "table",
-         "column_settings": [{"is_wrapped": True}, {"is_wrapped": True}, {"align": "center"}, {"align": "right"}],
+         "column_settings": [{"is_wrapped": True}, {"is_wrapped": True}, {"align": "center"},
+                             {"align": "right"}, {"align": "right"}, {"align": "right"}],
          "rows": [[cell(c, bold=True) for c in rows[0]]] + [[cell(c) for c in r] for r in rows[1:]]},
     ]
     if notes:
@@ -727,7 +768,7 @@ def check_journal(browser, j: dict, first: bool, ign: set[str], now: str) -> dic
     journal = fixed_name or state.get("journal") or code
     cred = hashlib.sha256(f"{j['username']}\0{j['password']}".encode()).hexdigest()
     result = {"journal": journal, "ok": False, "items": drop_ignored(state, ign).get("items", {}),
-              "error": "", "auth": False}
+              "error": "", "auth": False, "first_submitted": state.get("first_submitted", {})}
     if not IN_ACTIONS and state.get("bad_cred") == cred:
         log(tr(f"{code}: 이전에 거부된 아이디/비밀번호 그대로라 건너뜀 (config.env 수정 후 재개)",
                f"{code}: skipped, this username/password was rejected before (edit config.env to resume)"))
@@ -759,6 +800,7 @@ def check_journal(browser, j: dict, first: bool, ign: set[str], now: str) -> dic
         return result
 
     journal = fixed_name or snap.get("journal") or journal
+    first = remember_first(state.get("first_submitted", {}), snap["items"])
     snap = drop_ignored(snap, ign)
     old = drop_ignored(state, ign)  # 무시할 원고는 양쪽에서 다 빼므로 '사라졌습니다' 알림도 나가지 않는다
     recovered = state.get("fail_count", 0) >= FAIL_ALERT_AFTER
@@ -774,11 +816,11 @@ def check_journal(browser, j: dict, first: bool, ign: set[str], now: str) -> dic
         if recovered:
             notify(both(m_recovered, journal=journal))
     if not ARGS.dry_run:
-        new_state = {**snap, "journal": journal, "fail_count": 0}
+        new_state = {**snap, "journal": journal, "first_submitted": first, "fail_count": 0}
         if not IN_ACTIONS:  # Actions에서는 확인 시각을 빼서, 바뀐 것이 없으면 커밋도 생기지 않게 한다
             new_state["checked_at"] = now
         save_state(code, new_state, first)
-    result.update(journal=journal, ok=True, items=snap["items"])
+    result.update(journal=journal, ok=True, items=snap["items"], first_submitted=first)
     return result
 
 

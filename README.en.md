@@ -87,8 +87,9 @@ After that, it checks automatically every 2 hours and sends the table every morn
 ## Alerts you get
 
 - **Tracking started:** the first check of each journal, with each manuscript's Current Status and Status Date.
-- **Morning table:** every day at 09:05 KST, one table of all your manuscripts in every journal (manuscript, status, status date, days since), with the journal and title of each below it.
-- **Status changed:** only manuscripts whose Current Status or Status Date changed, with the old and new values. A move between folders on its own is not reported.
+- **Morning table:** every day at 09:05 KST, one table of all your manuscripts in every journal: manuscript, status, status date, and three day counts (in this status, in this round, since first submission). A round starts when a revision (R1, R2…) begins. A manuscript that was already a revision when tracking started shows '-' since first submission, because EM's list does not show that date. The journal and title of each follow below the table.
+- **Status changed:** only manuscripts whose Current Status changed, with the old and new values. A move between folders on its own is not reported.
+- **Status date updated:** the status stayed the same but the Status Date changed. Under Review, this usually means something happened on the reviewers' side. The title says "status unchanged" so that it stands apart from a real status change.
 - **New manuscript:** a manuscript that newly appears in your list (for example, a revised version, R1).
 - **No longer listed:** on a co-author account, a manuscript can be hidden when a decision needs the corresponding author's action (such as a revision request).
 - **Checks failing:** after 3 failures in a row, and again when checks work again.
