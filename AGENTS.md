@@ -160,6 +160,20 @@ Read the run log first (`gh run view <id> -R OWNER/REPO --log`).
 | A timeout, or the author menu does not appear | Run mode `debug`. The step-by-step screenshots appear under the run's Artifacts (`gh run download <id> -R OWNER/REPO -n debug`). They show a logged-in EM page, so look at them locally and do not share them. |
 | `Skipped: the Secrets ... are not set yet` | Step 4 is not done yet. |
 
+## Updating a repository made from an older template
+
+If the person already has a tracker repository and asks you to update it, bring two files over from this template's `main`: `tracker.py` and `.github/workflows/em-tracker.yml`. Leave everything else alone: the `state*.json` files hold their history, and their Secrets and Variables stay as they are.
+
+- **Why update:**
+  - Repositories made before 2026-12-03 send Python's default User-Agent. The lab relay's Cloudflare blocks it with `403 error code: 1010`, and old versions report that as a revoked key.
+  - Newer versions also add several journals, the morning table, and separate "status date updated" alerts.
+- **How:**
+  1. Clone their repository and copy the two files from this template.
+  2. Commit and push.
+  3. Pushing a change under `.github/workflows/` needs the `workflow` scope. If the push is refused for that reason, ask the person to run `gh auth refresh -s workflow` in their own terminal, then push again.
+  4. Run `test-slack`, then `dry-run`.
+- **What carries over:** the old single `state.json` is taken over by the first journal in `EM_SITE` on the next run, so no "now tracking" message is repeated.
+
 ## How it works (for reference)
 
 - **The code:** `tracker.py` signs in to each journal in `EM_SITE` with headless Chrome, reads every author-menu folder, and compares the manuscripts with `state.<code>.json`. The workflow commits that file back to the repository.
